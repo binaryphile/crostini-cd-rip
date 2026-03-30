@@ -272,3 +272,61 @@ func TestTagSet_Apply_NoCoverArt(t *testing.T) {
 		t.Errorf("Expected no APIC frames, got %d", len(pics))
 	}
 }
+
+// TestTagSet_Apply_DiscNumber tests TPOS (disc number) tag writing.
+// Tests external boundary (id3v2 library) behavior for disc numbering.
+func TestTagSet_Apply_DiscNumber(t *testing.T) {
+	if !LameAvailable() {
+		t.Skip("lame not installed")
+	}
+
+	tests := []struct {
+		name      string
+		discNum   int
+		discTotal int
+		wantTPOS  string
+	}{
+		{"with total", 2, 3, "2/3"},
+		{"without total", 1, 0, "1"},
+		{"no disc", 0, 0, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir, _ := os.MkdirTemp("", "tag-test-")
+			defer os.RemoveAll(tmpDir)
+
+			// Create MP3
+			samples := make([]byte, 2352)
+			wavData := cdda.WriteWAV(samples)
+			wavPath := filepath.Join(tmpDir, "test.wav")
+			os.WriteFile(wavPath, wavData, 0644)
+
+			mp3Path := filepath.Join(tmpDir, "test.mp3")
+			EncodeWAV(wavPath, mp3Path, DefaultEncodeOptions())
+
+			// Apply tags
+			tags := BuildTags(TrackMeta{
+				Artist:    "Artist",
+				Album:     "Album",
+				Title:     "Title",
+				TrackNum:  5,
+				DiscNum:   tt.discNum,
+				DiscTotal: tt.discTotal,
+			})
+
+			if err := tags.Apply(mp3Path); err != nil {
+				t.Fatalf("Apply failed: %v", err)
+			}
+
+			// Read back and verify TPOS frame
+			tag, _ := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+			defer tag.Close()
+
+			tpos := tag.GetTextFrame("TPOS")
+			if tpos.Text != tt.wantTPOS {
+				t.Errorf("TPOS = %q, want %q", tpos.Text, tt.wantTPOS)
+			}
+		})
+	}
+}

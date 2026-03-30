@@ -19,15 +19,23 @@ type Release struct {
 	Country     string  // Release country code
 	TrackCount  int     // Number of tracks
 	DiscCount   int     // Number of discs
-	Tracks      []Track // Track list
+	Tracks      []Track // Track list (flat, all discs)
+	Discs       []Disc  // Per-disc track grouping
 	Compilation bool    // True if Various Artists
 }
 
 // Track contains metadata for a single track
 type Track struct {
-	Num    int
-	Title  string
-	Artist string // May differ from album artist on compilations
+	Num     int
+	Title   string
+	Artist  string // May differ from album artist on compilations
+	DiscNum int    // Which disc this track belongs to (1-indexed)
+}
+
+// Disc contains tracks for a single disc in a multi-disc release
+type Disc struct {
+	Num    int     // Disc number (1-indexed)
+	Tracks []Track // Tracks on this disc
 }
 
 // Client wraps the MusicBrainz API
@@ -113,16 +121,23 @@ func (c *Client) GetReleaseTracks(mbid string) (*Release, error) {
 		Compilation: isCompilation(r.ArtistCredit),
 	}
 
-	// Extract tracks from all media
-	for _, medium := range r.Media {
+	// Extract tracks from all media, preserving disc info
+	for discIdx, medium := range r.Media {
+		discNum := discIdx + 1
+		disc := Disc{Num: discNum}
+
 		for _, track := range medium.Tracks {
 			t := Track{
-				Num:    track.Position,
-				Title:  track.Title,
-				Artist: getTrackArtist(track, r.ArtistCredit),
+				Num:     track.Position,
+				Title:   track.Title,
+				Artist:  getTrackArtist(track, r.ArtistCredit),
+				DiscNum: discNum,
 			}
-			release.Tracks = append(release.Tracks, t)
+			disc.Tracks = append(disc.Tracks, t)
+			release.Tracks = append(release.Tracks, t) // Keep flat list for backwards compat
 		}
+
+		release.Discs = append(release.Discs, disc)
 	}
 
 	return &release, nil

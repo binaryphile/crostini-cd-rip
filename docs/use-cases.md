@@ -75,7 +75,19 @@ User encodes Various Artists album. System detects compilation (album artist = "
 
 ### UC6: Handle Multi-Disc Album (Implemented)
 
-User rips disc 2 of a set. System includes disc number in filename: `Album-CD2-NN-Title.mp3` to avoid collisions with disc 1.
+User rips disc 2 of a 3-disc set. System auto-detects disc number by matching ripped track count against MusicBrainz per-disc info. Writes ID3 TPOS tag (e.g., "2/3") for proper player sorting. Includes disc number in filename: `Album-CD2-NN-Title.mp3` to avoid collisions.
+
+**Auto-detection logic:**
+- Single-disc release → disc number = 1
+- Multi-disc release → match track count to specific disc
+- Ambiguous (multiple discs with same track count) → warning, use `--disc N` to specify
+
+**CLI:** `cd-encode --disc 2 /tmp/cd-rip` (overrides auto-detect)
+
+**Extensions:**
+- Auto-detect finds unique match → use that disc number
+- Auto-detect ambiguous → warning with hint to use `--disc N`
+- `--disc N` exceeds disc count → error
 
 ### UC7: Pipeline Rip+Encode (Implemented)
 

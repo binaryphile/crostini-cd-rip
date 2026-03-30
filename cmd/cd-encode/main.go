@@ -40,6 +40,8 @@ func main() {
 	metadataFile := flag.String("metadata", "", "JSON metadata file (bypasses MusicBrainz)")
 	strict := flag.Bool("strict", false, "Exit on validation errors (default: warn and proceed)")
 
+	discFlag := flag.Int("disc", 0, "Disc number for multi-disc albums (overrides auto-detect)")
+
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: %s [flags] <input-dir>\n\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "Encode WAV files to MP3 with MusicBrainz metadata.\n\n")
@@ -224,7 +226,28 @@ func main() {
 				len(wavFiles), len(fullRelease.Tracks))
 		}
 
-		discNum = 0 // MusicBrainz doesn't tell us which disc we ripped
+		// Determine disc number
+		if *discFlag > 0 {
+			// User override via --disc flag
+			if *discFlag > fullRelease.DiscCount {
+				fmt.Fprintf(os.Stderr, "Error: --disc %d but release only has %d disc(s)\n",
+					*discFlag, fullRelease.DiscCount)
+				os.Exit(1)
+			}
+			discNum = *discFlag
+			fmt.Printf("Using disc %d (from --disc flag)\n", discNum)
+		} else {
+			// Auto-detect by matching track count
+			discNum = musicbrainz.MatchDiscByTrackCount(*fullRelease, len(wavFiles))
+			if discNum == 0 && fullRelease.DiscCount > 1 {
+				fmt.Printf("Warning: Could not determine which disc (of %d) was ripped. Use --disc N to specify.\n",
+					fullRelease.DiscCount)
+			} else if discNum > 0 && fullRelease.DiscCount > 1 {
+				fmt.Printf("Auto-detected disc %d (of %d)\n", discNum, fullRelease.DiscCount)
+			} else if fullRelease.DiscCount == 1 {
+				discNum = 1 // Single disc, always disc 1
+			}
+		}
 	}
 
 	// Determine destination

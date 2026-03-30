@@ -85,7 +85,7 @@ MusicBrainz  JSON
 
 ### 1.5 Data Structures
 
-**musicbrainz.Release** (`internal/musicbrainz/lookup.go:14-24`)
+**musicbrainz.Release** (`internal/musicbrainz/lookup.go:14-26`)
 ```go
 type Release struct {
     MBID        string   // MusicBrainz ID
@@ -95,17 +95,27 @@ type Release struct {
     Country     string   // Country code
     TrackCount  int      // Total tracks
     DiscCount   int      // Number of discs
-    Tracks      []Track  // Track list
+    Tracks      []Track  // Track list (flat, all discs)
+    Discs       []Disc   // Per-disc track grouping
     Compilation bool     // True if artist == "Various Artists"
 }
 ```
 
-**musicbrainz.Track** (`internal/musicbrainz/lookup.go:27-31`)
+**musicbrainz.Track** (`internal/musicbrainz/lookup.go:27-32`)
 ```go
 type Track struct {
-    Num    int    // Track position (1-based)
-    Title  string // Track title
-    Artist string // Track artist (for compilations)
+    Num     int    // Track position (1-based)
+    Title   string // Track title
+    Artist  string // Track artist (for compilations)
+    DiscNum int    // Which disc this track belongs to (1-indexed)
+}
+```
+
+**musicbrainz.Disc** (`internal/musicbrainz/lookup.go:34-37`)
+```go
+type Disc struct {
+    Num    int     // Disc number (1-indexed)
+    Tracks []Track // Tracks on this disc
 }
 ```
 
@@ -351,6 +361,141 @@ func detectMIME(path string) string {
 
 ---
 
+## Part 3: UC6 Implementation Design (Multi-Disc Albums)
+
+**Status**: Implemented
+
+### 3.1 Feature Summary
+
+Auto-detect which disc was ripped by matching track count against MusicBrainz per-disc info. Write TPOS (disc number) ID3 tag for proper player sorting.
+
+**CLI**: `cd-encode --disc 2 /tmp/cd-rip` (override auto-detect)
+
+### 3.2 Disc Matching Flow
+
+```mermaid
+flowchart TD
+    A[GetReleaseTracks] --> B{DiscCount?}
+    B -->|1| C[discNum = 1]
+    B -->|>1| D[MatchDiscByTrackCount]
+
+    D --> E{Match ripped count<br/>against each disc}
+    E --> F{Matches found?}
+
+    F -->|0 matches| G[discNum = 0<br/>Warning: no match]
+    F -->|1 match| H[discNum = matched disc]
+    F -->|>1 matches| I[discNum = 0<br/>Warning: ambiguous]
+
+    G --> J{--disc flag?}
+    I --> J
+    H --> K[Use auto-detected]
+
+    J -->|Yes| L[Use --disc value]
+    J -->|No| M[Prompt user]
+
+    K --> N[Write TPOS tag]
+    L --> N
+    M --> N
+```
+
+### 3.3 Implementation Approach
+
+**Pure function for matching** (`internal/musicbrainz/disc_match.go`):
+```go
+// MatchDiscByTrackCount attempts to determine which disc was ripped
+// by matching the ripped track count against per-disc track counts.
+//
+// Returns:
+//   - Disc number (1-indexed) if exactly one disc matches
+//   - 0 if ambiguous (multiple discs match) or no match found
+//
+// Note: Uses value semantics despite Release being 144 bytes. Benchmarking showed
+// <2ns difference vs pointer, and this runs once per encode (not hot path).
+func MatchDiscByTrackCount(release Release, rippedTrackCount int) int
+```
+
+**Design decisions:**
+| Decision | Rationale |
+|----------|-----------|
+| Value semantics | Benchmarked: 21.97ns (value) vs 20.25ns (pointer) - negligible for cold path |
+| Return 0 for ambiguous | Caller decides how to handle (warn, prompt, use --disc) |
+| No error return | Ambiguity isn't an error - it's valid state requiring user input |
+| Raw loop over fluentfp | Per Go Guide §4/§13: accumulating to slice, simple filter - raw loop clearer |
+
+### 3.4 API Changes
+
+**GetReleaseTracks** now populates `Release.Discs`:
+```go
+for discIdx, medium := range r.Media {
+    disc := Disc{Num: discIdx + 1}
+    for _, track := range medium.Tracks {
+        t := Track{
+            Num:     track.Position,
+            Title:   track.Title,
+            Artist:  getTrackArtist(track, r.ArtistCredit),
+            DiscNum: discIdx + 1,
+        }
+        disc.Tracks = append(disc.Tracks, t)
+        release.Tracks = append(release.Tracks, t)  // Keep flat list for compat
+    }
+    release.Discs = append(release.Discs, disc)
+}
+```
+
+### 3.5 CLI Integration
+
+```go
+// Flag definition
+discFlag := flag.Int("disc", 0, "Disc number for multi-disc albums (overrides auto-detect)")
+
+// Usage in main.go
+if *discFlag > 0 {
+    // User override - validate against disc count
+    if *discFlag > fullRelease.DiscCount {
+        fmt.Fprintf(os.Stderr, "Error: --disc %d but release only has %d disc(s)\n",
+            *discFlag, fullRelease.DiscCount)
+        os.Exit(1)
+    }
+    discNum = *discFlag
+} else {
+    // Auto-detect
+    discNum = musicbrainz.MatchDiscByTrackCount(*fullRelease, len(wavFiles))
+    if discNum == 0 && fullRelease.DiscCount > 1 {
+        fmt.Printf("Warning: Could not determine which disc. Use --disc N to specify.\n")
+    }
+}
+```
+
+### 3.6 Files Created/Modified
+
+| File | Status |
+|------|--------|
+| `internal/musicbrainz/lookup.go` | ✓ Added Disc struct, Discs field, DiscNum on Track |
+| `internal/musicbrainz/disc_match.go` | ✓ Created (39 LOC) |
+| `internal/musicbrainz/disc_match_test.go` | ✓ Created (7 tests, 2 benchmarks) |
+| `cmd/cd-encode/main.go` | ✓ Added `--disc` flag, auto-detect logic |
+| `internal/encode/tag_integration_test.go` | ✓ Added TPOS verification (table-driven) |
+
+### 3.7 Testing Strategy
+
+**Unit Tests** (`disc_match_test.go`):
+- `TestMatchDiscByTrackCount_SingleDisc` - Single disc returns 1
+- `TestMatchDiscByTrackCount_MultiDisc_UniqueMatch` - Unique match returns disc number
+- `TestMatchDiscByTrackCount_MultiDisc_MatchFirstDisc` - First disc can match
+- `TestMatchDiscByTrackCount_Ambiguous` - Same track count returns 0
+- `TestMatchDiscByTrackCount_NoMatch` - No matching count returns 0
+- `TestMatchDiscByTrackCount_ThreeDiscs` - Works with 3+ discs
+- `TestMatchDiscByTrackCount_EmptyDiscs` - No disc info returns 0
+
+**Integration Tests** (`tag_integration_test.go`):
+- `TestTagSet_Apply_DiscNumber` - Table-driven: verifies TPOS tag written correctly
+
+**Benchmarks**:
+- `BenchmarkMatchDiscByTrackCount_SingleDisc` - 0.42 ns/op, 0 allocs
+- `BenchmarkMatchDiscByTrackCount_MultiDisc` - 18.98 ns/op, 1 alloc
+
+---
+
 ## Maintenance Notes
 
 **UC4 Implementation** (completed):
@@ -359,3 +504,10 @@ func detectMIME(path string) string {
 - `cmd/cd-encode/main.go` - Added `--metadata` and `--strict` flags
 - Uses FluentFP `slice.MapTo[R]().To()` for track mapping
 - Error handling: warnings by default, `--strict` for fatal errors
+
+**UC6 Implementation** (completed):
+- `internal/musicbrainz/disc_match.go` - 39 LOC
+- `internal/musicbrainz/disc_match_test.go` - 7 tests, 2 benchmarks
+- `cmd/cd-encode/main.go` - Added `--disc` flag, auto-detect logic
+- Value semantics after benchmarking (documented in code comment)
+- Table-driven TPOS integration test

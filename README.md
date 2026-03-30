@@ -29,7 +29,8 @@ cd-encode    MusicBrainz lookup → lame → ID3 tags → ~/Music
 
 - Looks up album metadata on MusicBrainz using disc ID
 - Encodes WAV to MP3 using lame (VBR quality)
-- Writes ID3v2.4 tags (artist, album, title, track, year)
+- Writes ID3v2.4 tags (artist, album, title, track, year, disc number)
+- Auto-detects disc number for multi-disc albums (by matching track count)
 - Renames files to convention: `Artist-Album-NN-Title.mp3`
 - Moves to ~/Music
 
@@ -99,6 +100,10 @@ ln -s "$(pwd)/bin/cd-encode" ~/.local/bin/
 
 # Adjust quality (0-9, lower is better)
 ./cd-encode -q 0 /tmp/cd-rip
+
+# Multi-disc album: auto-detects disc by matching track count
+# If ambiguous, specify manually:
+./cd-encode --disc 2 /tmp/cd-rip
 
 # Use manual metadata (bypasses MusicBrainz)
 ./cd-encode --metadata /tmp/metadata.json /tmp/cd-rip
